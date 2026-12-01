@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEON STARFALL</title>
+<style>
+  :root{color-scheme:dark;--cyan:#2efcff;--gold:#ffd95a;--pink:#ff4fd8}
+  *{box-sizing:border-box} body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 15%,#162044,#050612 62%,#010207);font-family:Arial,Helvetica,sans-serif;color:white;overflow:hidden}
+  main{text-align:center;padding:18px} h1{margin:0 0 10px;font-size:34px;letter-spacing:.18em;text-shadow:0 0 18px var(--cyan),0 0 36px #267cff}
+  p{margin:10px 0 0;color:#a9c7ff;font-size:15px;letter-spacing:.08em} canvas{display:block;width:min(96vw,960px);height:auto;border:1px solid rgba(46,252,255,.38);border-radius:18px;background:#060713;box-shadow:0 0 28px rgba(46,252,255,.28),inset 0 0 70px rgba(31,80,180,.22)}
+</style>
+</head>
+<body>
+<main>
+  <h1>NEON STARFALL</h1>
+  <canvas id="game" width="960" height="540" aria-label="Neon Starfall game canvas"></canvas>
+  <p>Move: ← / →, mouse, or touch · Catch stars · Dodge bombs</p>
+</main>
+<script>
+(() => {
+'use strict';
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const DEMO = new URLSearchParams(location.search).has('demo');
+function mulberry32(seed){return function(){let t=seed+=0x6D2B79F5;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return ((t^t>>>14)>>>0)/4294967296;};}
+let rand = DEMO ? mulberry32(20261201) : Math.random;
+let keys = {left:false,right:false};
+let pointerX = null, pointerActive = false;
+let state = 'title', last = 0, elapsed = 0, spawnStar = 0, spawnBomb = 0;
+let score = 0, lives = 3, flash = 0, redFlash = 0, shake = 0;
+let items = [], pops = [], sparks = [];
+let player = {x:W/2,y:H-58,w:96,h:38,vx:0,target:W/2};
+function reset(){
+  rand = DEMO ? mulberry32(20261201) : Math.random;
+  state = 'play'; last = performance.now(); elapsed = 0; spawnStar = .25; spawnBomb = 1.4;
+  score = 0; lives = 3; flash = 0; redFlash = 0; shake = 0; items = []; pops = []; sparks = [];
+  player.x = W/2; player.vx = 0; player.target = W/2;
+}
+function start(){ if(state !== 'play') reset(); }
+function endGame(){ state = 'over'; }
+window.addEventListener('keydown', e => {
+  if(e.code === 'ArrowLeft') keys.left = true;
+  if(e.code === 'ArrowRight') keys.right = true;
+  if(e.code === 'Space'){ e.preventDefault(); start(); }
+});
+window.addEventListener('keyup', e => {
+  if(e.code === 'ArrowLeft') keys.left = false;
+  if(e.code === 'ArrowRight') keys.right = false;
+});
+function canvasX(clientX){ const r = canvas.getBoundingClientRect(); return (clientX-r.left)*W/r.width; }
+canvas.addEventListener('mousemove', e => { pointerX = canvasX(e.clientX); pointerActive = true; });
+canvas.addEventListener('mouseleave', () => pointerActive = false);
+canvas.addEventListener('touchstart', e => { pointerActive = true; pointerX = canvasX(e.touches[0].clientX); start(); }, {passive:true});
+canvas.addEventListener('touchmove', e => { pointerX = canvasX(e.touches[0].clientX); }, {passive:true});
+canvas.addEventListener('click', start);
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function lerp(a,b,t){ return a+(b-a)*t; }
+function addPop(x,y,text,color){ pops.push({x,y,text,color,life:1}); }
+function addSparks(x,y,color,n=8){ for(let i=0;i<n;i++){ let a=rand()*Math.PI*2,s=70+rand()*180; sparks.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.45+rand()*.25,color}); } }
+function spawn(type){
+  const difficulty = 1 + elapsed/28;
+  items.push({type,x:40+rand()*(W-80),y:-34,r:type==='star'?23:20,vy:(92+rand()*80)*difficulty,sway:rand()*Math.PI*2,spin:rand()*Math.PI*2,hit:false});
+}
+function demoPilot(dt){
+  let stars = items.filter(o=>o.type==='star'&&o.y>20&&o.y<H-75).sort((a,b)=>b.y-a.y);
+  let bombs = items.filter(o=>o.type==='bomb'&&o.y>H-180&&Math.abs(o.x-player.x)<120);
+  let target = stars[0] ? stars[0].x + Math.sin(elapsed*3)*8 : W/2 + Math.sin(elapsed*.8)*260;
+  for(const b of bombs){ target += player.x < b.x ? -170 : 170; }
+  player.target = clamp(target, 55, W-55);
+}
+function update(dt){
+  elapsed += dt;
+  const difficulty = 1 + elapsed/32;
+  spawnStar -= dt; spawnBomb -= dt;
+  if(spawnStar <= 0){ spawn('star'); spawnStar = Math.max(.32, .78 - elapsed*.008) + rand()*.25; }
+  if(spawnBomb <= 0){ spawn('bomb'); spawnBomb = Math.max(.75, 2.2 - elapsed*.018) + rand()*.65; }
+  if(DEMO) demoPilot(dt);
+  else if(pointerActive && pointerX != null) player.target = pointerX;
+  else {
+    let dir = (keys.right?1:0) - (keys.left?1:0);
+    player.target = clamp(player.target + dir*520*dt, 50, W-50);
+  }
+  player.x = lerp(player.x, player.target, clamp(dt*8,0,1));
+  player.x = clamp(player.x, 52, W-52);
+  let px = player.x, py = player.y-4;
+  for(const o of items){
+    o.y += o.vy * dt; o.sway += dt*3.1; o.spin += dt*(o.type==='star'?3.5:2);
+    o.x += Math.sin(o.sway)*22*dt;
+    let dx = o.x-px, dy = o.y-py;
+    let near = Math.abs(dx) < player.w*.48 + o.r && Math.abs(dy) < player.h*.55 + o.r;
+    if(near && !o.hit){
+      o.hit = true;
+      if(o.type === 'star'){
+        score += 10; flash = .18; addPop(o.x,o.y,'+10','#ffe66d'); addSparks(o.x,o.y,'#ffd95a',11);
+      } else {
+        lives--; redFlash = .22; shake = .34; addPop(o.x,o.y,'-1 LIFE','#ff5c73'); addSparks(o.x,o.y,'#ff3b58',14);
+        if(lives <= 0) endGame();
+      }
+    }
+  }
+  items = items.filter(o=>!o.hit && o.y < H+50);
+  for(const p of pops){ p.y -= 56*dt; p.life -= dt; }
+  pops = pops.filter(p=>p.life>0);
+  for(const s of sparks){ s.x += s.vx*dt; s.y += s.vy*dt; s.vy += 220*dt; s.life -= dt; }
+  sparks = sparks.filter(s=>s.life>0);
+  flash = Math.max(0, flash-dt); redFlash = Math.max(0, redFlash-dt); shake = Math.max(0, shake-dt);
+}
+function bg(){
+  let g = ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,'#090d2a'); g.addColorStop(.55,'#080816'); g.addColorStop(1,'#02030a');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  ctx.save(); ctx.globalAlpha=.55; ctx.strokeStyle='rgba(46,252,255,.18)'; ctx.lineWidth=1;
+  for(let x=0;x<W;x+=48){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x+Math.sin(elapsed+x)*14,H); ctx.stroke(); }
+  for(let y=80;y<H;y+=58){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y+Math.sin(elapsed+y)*8); ctx.stroke(); }
+  ctx.restore();
+  for(let i=0;i<45;i++){ let x=(i*137)%W, y=(i*71 + elapsed*18*(i%5+1))%(H+40)-40; ctx.fillStyle=i%3?'rgba(120,180,255,.45)':'rgba(255,255,255,.65)'; ctx.fillRect(x,y,2,2); }
+}
+function starPath(x,y,r,rot){
+  ctx.beginPath();
+  for(let i=0;i<10;i++){ let a=rot-Math.PI/2+i*Math.PI/5, rr=i%2?r:r*.45; let px=x+Math.cos(a)*rr, py=y+Math.sin(a)*rr; i?ctx.lineTo(px,py):ctx.moveTo(px,py); }
+  ctx.closePath();
+}
+function drawItem(o){
+  ctx.save(); ctx.translate(o.x,o.y); ctx.rotate(o.spin);
+  if(o.type === 'star'){
+    ctx.shadowColor='#ffd95a'; ctx.shadowBlur=20; ctx.fillStyle='#ffd95a'; starPath(0,0,o.r,0); ctx.fill();
+    ctx.shadowBlur=0; ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=2; ctx.stroke();
+  } else {
+    let rg = ctx.createRadialGradient(-6,-7,2,0,0,o.r+7); rg.addColorStop(0,'#6b7188'); rg.addColorStop(.7,'#171925'); rg.addColorStop(1,'#03040a');
+    ctx.shadowColor='#111'; ctx.shadowBlur=12; ctx.fillStyle=rg; ctx.beginPath(); ctx.arc(0,0,o.r,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#3d4257'; ctx.lineWidth=3; ctx.stroke();
+    ctx.strokeStyle='#777'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(8,-16); ctx.quadraticCurveTo(18,-28,29,-23); ctx.stroke();
+    ctx.fillStyle='#ffdd55'; ctx.shadowColor='#ff7b00'; ctx.shadowBlur=14; ctx.beginPath(); ctx.arc(32,-23,4+Math.sin(elapsed*20)*2,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawPlayer(){
+  ctx.save(); ctx.translate(player.x, player.y);
+  ctx.shadowColor='#2efcff'; ctx.shadowBlur=22;
+  ctx.fillStyle='rgba(46,252,255,.16)'; ctx.beginPath(); ctx.ellipse(0,19,67,10,0,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#07172b'; ctx.strokeStyle='#2efcff'; ctx.lineWidth=4;
+  ctx.beginPath(); ctx.roundRect(-48,-17,96,34,16); ctx.fill(); ctx.stroke();
+  ctx.fillStyle='rgba(255,79,216,.35)'; ctx.strokeStyle='#ff4fd8'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(-37,-12); ctx.lineTo(-22,10); ctx.lineTo(22,10); ctx.lineTo(37,-12); ctx.stroke();
+  ctx.fillStyle='#bdfcff'; ctx.shadowBlur=10; ctx.fillRect(-23,-8,46,8);
+  ctx.shadowColor='#ffd95a'; ctx.fillStyle='#ffd95a'; ctx.beginPath(); ctx.arc(-37,20,8,0,Math.PI*2); ctx.arc(37,20,8,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+function drawHud(){
+  ctx.save(); ctx.font='700 26px Arial'; ctx.textBaseline='top'; ctx.fillStyle='#e9fbff'; ctx.shadowColor='#2efcff'; ctx.shadowBlur=12;
+  ctx.fillText('SCORE '+String(score).padStart(4,'0'),24,22);
+  ctx.textAlign='right'; ctx.fillText('LIVES '+lives, W-24,22);
+  if(DEMO){ ctx.font='700 15px Arial'; ctx.fillStyle='#061018'; ctx.shadowBlur=0; ctx.textAlign='left'; ctx.fillStyle='rgba(46,252,255,.9)'; ctx.fillRect(24,58,170,27); ctx.fillStyle='#061018'; ctx.fillText('DEMO MODE',33,64); }
+  ctx.restore();
+}
+function drawFX(){
+  for(const s of sparks){ ctx.save(); ctx.globalAlpha=Math.max(0,s.life/.7); ctx.fillStyle=s.color; ctx.shadowColor=s.color; ctx.shadowBlur=10; ctx.beginPath(); ctx.arc(s.x,s.y,3,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+  for(const p of pops){ ctx.save(); ctx.globalAlpha=Math.max(0,p.life); ctx.font='800 28px Arial'; ctx.textAlign='center'; ctx.fillStyle=p.color; ctx.shadowColor=p.color; ctx.shadowBlur=12; ctx.fillText(p.text,p.x,p.y); ctx.restore(); }
+  if(flash>0){ ctx.fillStyle=`rgba(255,226,80,${flash*.7})`; ctx.fillRect(0,0,W,H); }
+  if(redFlash>0){ ctx.fillStyle=`rgba(255,20,55,${redFlash*.9})`; ctx.fillRect(0,0,W,H); }
+}
+function screenText(title,sub){
+  ctx.save(); ctx.fillStyle='rgba(0,0,0,.52)'; ctx.fillRect(0,0,W,H); ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.shadowColor='#2efcff'; ctx.shadowBlur=24; ctx.fillStyle='#ffffff'; ctx.font='900 60px Arial'; ctx.fillText(title,W/2,H/2-44);
+  ctx.shadowColor='#ff4fd8'; ctx.font='700 25px Arial'; ctx.fillStyle='#dffbff'; ctx.fillText(sub,W/2,H/2+28); ctx.restore();
+}
+function render(){
+  ctx.save();
+  if(shake>0){ ctx.translate((rand()-.5)*shake*18,(rand()-.5)*shake*18); }
+  bg();
+  for(const o of items) drawItem(o);
+  drawPlayer(); drawFX(); drawHud();
+  if(state === 'title') screenText('NEON STARFALL','click or press SPACE to play');
+  if(state === 'over') screenText('GAME OVER','final score '+score+' · click or SPACE to restart');
+  ctx.restore();
+}
+function frame(now){
+  let dt = Math.min(.033, (now-last)/1000 || .016); last = now;
+  if(state === 'play') update(dt);
+  render(); requestAnimationFrame(frame);
+}
+if(DEMO) reset();
+else render();
+requestAnimationFrame(t => { last = t; frame(t); });
+})();
+</script>
+</body>
+</html>
